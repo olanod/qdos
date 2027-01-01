@@ -33,6 +33,9 @@
 //! An app may speak too (`Voice::say`), on the panel that the user has before them, but never while the
 //! microphone may be open. The user comes first: a dictation that is to begin cuts what is said, begins
 //! only once that is silent, and keeps the apps from another text until then.
+//!
+//! The device's own signs (`Voice::sign`), that it begins or ends, need no panel, and nothing but the microphone cuts
+//! them.
 
 use std::{
     collections::VecDeque,
@@ -55,7 +58,7 @@ use rustix::{
 };
 use speech::{
     FromVoice, Heard, Language, Line, ShellEnd, Stopped, ToVoice,
-    speaker::{self, Said, Utterance},
+    speaker::{self, Said, Sign, Utterance},
 };
 
 use crate::{mic_log::MicLog, speaker::Speaker, views::NOTICE};
@@ -75,6 +78,9 @@ const LEVELS: u8 = 16;
 const WAITS: usize = 256;
 /// How long the process that hears has to say that the microphone is closed, once it was asked to close it.
 const CLOSES: Duration = Duration::from_secs(2);
+/// How long a sign waits for the microphone to be closed. The system ends 1.5 s after it said so, which has to be
+/// enough for the sign, too.
+const SIGNS: Duration = Duration::from_millis(400);
 /// How long the marker says why nothing hears any more: the user may be looking elsewhere.
 const SAYS: Duration = Duration::from_secs(6);
 /// Why the microphone is closed, for the log, as the process that hears ended.
@@ -185,6 +191,8 @@ struct State {
     /// Why there is no text, and until when the marker says it.
     why: Option<(Why, Instant)>,
     speaker: Speaker,
+    /// What is to be played once the microphone is closed, and until when.
+    sign: Option<(Sign, Instant)>,
     /// What the user did last for a field to listen.
     asked: Asked,
     log: MicLog,
@@ -353,8 +361,7 @@ impl Voice {
     /// Has this, of the app on this `panel`, said by `now`, in place of any other.
     pub(crate) fn say(&self, panel: usize, what: &Utterance, now: Instant) -> Result<Speech, Unsaid> {
         let mut state = self.lock();
-        let hears = state.going.as_ref().is_some_and(|going| going.microphone != Microphone::Closed);
-        if hears || state.speaker.yields(now).is_some() {
+        if state.may_hear() || state.speaker.yields(now).is_some() {
             return Err(Unsaid::Microphone);
         }
         if state.ahead != Some(panel) || state.unseen {
@@ -362,6 +369,25 @@ impl Voice {
         }
         let id = state.speaker.say(what).ok_or(Unsaid::NoSpeaker)?;
         Ok(Speech { voice: self.clone(), id })
+    }
+
+    /// Plays this from `now` on, whatever shows, or once the microphone is closed, if that is soon. As the device ends
+    /// it closes for that.
+    pub(crate) fn sign(&self, sign: Sign, now: Instant) {
+        eprintln!("Sign: {sign:?}");
+        let mut state = self.lock();
+        if sign == Sign::Off {
+            state.unpick("the device ends, or sleeps");
+        }
+        state.sign = Some((sign, now + SIGNS));
+        state.signs(now);
+    }
+
+    /// Whether a sign plays by `now`, or is about to.
+    pub(crate) fn signs(&self, now: Instant) -> bool {
+        let mut state = self.lock();
+        state.signs(now);
+        state.sign.is_some() || state.speaker.signs()
     }
 
     /// Has the sound of this made and kept, unless there is nothing to do it now.
@@ -374,13 +400,13 @@ impl Voice {
     pub(crate) fn faces(&self, ahead: usize, now: Instant) {
         let mut state = self.lock();
         if state.ahead.replace(ahead) != Some(ahead) {
-            state.speaker.stop(now);
+            state.speaker.hush(now);
         }
     }
 
-    /// Cuts what is said by `now`, if anything is.
+    /// Cuts what an app says by `now`, if one does.
     pub(crate) fn hush(&self, now: Instant) {
-        self.lock().speaker.stop(now);
+        self.lock().speaker.hush(now);
     }
 
     /// Whether the user sees the marker. The microphone is to be open only if they do: as it goes from their
@@ -391,7 +417,7 @@ impl Voice {
         let changed = mem::replace(&mut state.unseen, !seen) == seen;
         if !seen {
             state.finish("nothing shows that it is open");
-            state.speaker.stop(Instant::now());
+            state.speaker.hush(Instant::now());
         } else if changed {
             state.asked = Asked::Sees;
         }
@@ -447,9 +473,7 @@ impl Voice {
 
     /// Takes it that the user is in no field that they picked, from this moment on, whatever a view still has to do.
     pub(crate) fn unpick(&self) {
-        let mut state = self.lock();
-        (state.panel, state.again) = (None, false);
-        state.finish("the field is forgotten");
+        self.lock().unpick("the field is forgotten");
     }
 
     /// Whether that was on this one, and for the process that hears now.
@@ -710,6 +734,21 @@ impl State {
         self.language.unwrap_or(Language::ENGLISH)
     }
 
+    /// Whether the microphone may be open.
+    fn may_hear(&self) -> bool {
+        self.going.as_ref().is_some_and(|going| going.microphone != Microphone::Closed)
+    }
+
+    /// Plays the sign that waits, if there is one, once it may by `now`, or drops it as it is late.
+    fn signs(&mut self, now: Instant) {
+        let may_hear = self.may_hear();
+        if let Some((sign, until)) = self.sign.take_if(|(_, until)| !may_hear || now >= *until)
+            && now < until
+        {
+            self.speaker.sign(sign);
+        }
+    }
+
     /// Sends `ask`: whether it went. It never waits. A process that takes no more could leave the
     /// microphone open: it is let go of.
     fn tell(&mut self, ask: ToVoice) -> bool {
@@ -726,8 +765,7 @@ impl State {
     /// `CLOSES`.
     fn close(&mut self, ask: ToVoice, why: &'static str) {
         self.log.is_to_close(self.id, why);
-        let may_hear = self.going.as_ref().is_some_and(|going| going.microphone != Microphone::Closed);
-        if may_hear && self.closes.iter().all(|(id, _)| *id != self.id) {
+        if self.may_hear() && self.closes.iter().all(|(id, _)| *id != self.id) {
             let now = Instant::now();
             self.closes.push_back((self.id, now + CLOSES));
             // For one before it the timer runs already.
@@ -753,6 +791,11 @@ impl State {
     /// The dictation `id`, if it has not ended.
     fn going(&mut self, id: u32) -> Option<&mut Going> {
         self.going.as_mut().filter(|_| id == self.id)
+    }
+
+    fn unpick(&mut self, why: &'static str) {
+        (self.panel, self.again) = (None, false);
+        self.finish(why);
     }
 
     /// Has the process that hears close the microphone, and write what it heard by now, unless it is to
@@ -897,6 +940,7 @@ fn read(hearer: &Arc<Hearer>, state: &Weak<Mutex<State>>, wakes: impl Fn()) {
                 state.waits(Instant::now());
             }
         }
+        voice.lock().signs(Instant::now());
         // Not kept while it waits: the last of the shell's ends it.
         drop(voice);
         if has_news {
@@ -1162,6 +1206,60 @@ pub(crate) mod tests {
         faces(0);
         assert!(mouth.is_asked_nothing());
         elsewhere(&|| _ = played.voice.seen(false), &|| _ = played.voice.seen(true), &mut mouth);
+    }
+
+    /// A sign takes the place of a text, and needs no panel. No app and no press cuts it, only the microphone.
+    #[test]
+    fn only_the_microphone_cuts_a_sign() {
+        let (played, mut mouth, speech) = speaks();
+        let plays = |sign, mouth: &mut Mouth| {
+            played.voice.sign(sign, played.at);
+            assert!(matches!(mouth.asked(), ToSpeaker::Sign { sign: asked, .. } if asked == sign));
+            assert!(played.voice.signs(played.at));
+        };
+        plays(Sign::Off, &mut mouth);
+        assert_eq!(speech.said(), Some(Said::Cut));
+        drop(speech);
+        mouth.tells(mouth.id, Said::Begun);
+        assert_eq!(says(&played.voice, played.at).err(), Some(Unsaid::NoSpeaker));
+        played.voice.hush(played.at);
+        played.voice.faces(1, played.at);
+        played.voice.seen(false);
+        assert!(mouth.is_asked_nothing() && played.voice.signs(played.at));
+        mouth.tells(mouth.id, Said::Spoken);
+        assert!(!played.voice.signs(played.at));
+        plays(Sign::On, &mut mouth);
+        played.voice.seen(true);
+        assert!(played.voice.listen(true, played.at).is_none());
+        assert_eq!(mouth.asked(), ToSpeaker::Stop);
+    }
+
+    /// The microphone closes for the last sign, which waits for that, but not for long; and none waits for a process
+    /// that isn't there.
+    #[test]
+    fn a_sign_waits_for_the_microphone_to_be_closed() {
+        for closes in [true, false] {
+            let (mut played, mut mouth, _) = speaks();
+            assert_eq!(mouth.asked(), ToSpeaker::Stop);
+            mouth.tells(mouth.id, Said::Cut);
+            played.listens();
+            played.ear.hears(Heard::Level(90));
+            played.shows(Some(LISTENS));
+            let now = Instant::now();
+            played.voice.sign(Sign::Off, now);
+            assert!(matches!(played.ear.asked(), Ok(ToVoice::Finish { .. })));
+            assert!(mouth.is_asked_nothing() && played.voice.signs(now));
+            if closes {
+                played.ear.hears(Heard::Closed);
+                assert!(matches!(mouth.asked(), ToSpeaker::Sign { sign: Sign::Off, .. }));
+            } else {
+                assert!(!played.voice.signs(now + SIGNS));
+                assert!(mouth.is_asked_nothing());
+            }
+        }
+        let alone = Voice::default();
+        alone.sign(Sign::Off, Instant::now());
+        assert!(!alone.signs(Instant::now()));
     }
 
     /// However many texts the apps want while the process takes none, it is not let go of, and says one once it
