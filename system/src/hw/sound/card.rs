@@ -85,15 +85,16 @@ async fn attend(card: u32, mut target: watch::Receiver<u8>, tell: impl Fn(Told))
     }
 }
 
-async fn set_again(
+async fn set_again<C: Levels>(
     card: u32,
-    mixer: &mut Mixer<Controls>,
+    mixer: &mut Mixer<C>,
     target: &mut watch::Receiver<u8>,
     tell: &impl Fn(Told),
 ) -> Result<()> {
-    let events = AsyncFd::new(mixer.events()?)?;
+    let events = AsyncFd::new(mixer.controls.events()?)?;
     mixer.silence()?;
-    tell(Told::Silent(mixer.info()?));
+    let (name, components) = mixer.controls.names()?;
+    tell(Told::Silent(Info { name, components, can_be_silent: mixer.can_be_silent }));
     if target.changed().await.is_err() {
         return Ok(());
     }
@@ -102,13 +103,14 @@ async fn set_again(
     // At once, not step by step: usually nothing plays on it yet, and the first sound would be lost on the way up.
     let mut to = *target.borrow_and_update();
     let mut now = mixer.go(to, to)?;
+    mixer.says(card, now);
     // What others set comes back as the target.
     let mut told = None;
     loop {
         if now != to {
             now = mixer.go(now, to)?;
             if now == to {
-                debug!("Sound card {card} is at {now} of 100: {:?}", mixer.values());
+                mixer.says(card, now);
             }
             sleep(STEP).await;
             let Ok(is_changed) = target.has_changed() else { return Ok(()) };
@@ -167,6 +169,12 @@ trait Levels {
     type Control;
     fn set(&self, control: &Self::Control, to: i64) -> rusty_alsa::Result<()>;
     fn value(&self, control: &Self::Control) -> rusty_alsa::Result<i64>;
+    /// Whether any changed since the last call, also by `set`.
+    fn changed(&self) -> rusty_alsa::Result<bool>;
+    /// What a poll tells that by.
+    fn events(&self) -> io::Result<OwnedFd>;
+    /// The card's name and its components.
+    fn names(&self) -> rusty_alsa::Result<(String, String)>;
 }
 
 impl Levels for Controls {
@@ -178,6 +186,18 @@ impl Levels for Controls {
 
     fn value(&self, control: &Control) -> rusty_alsa::Result<i64> {
         Controls::value(self, control)
+    }
+
+    fn changed(&self) -> rusty_alsa::Result<bool> {
+        Controls::changed(self)
+    }
+
+    fn events(&self) -> io::Result<OwnedFd> {
+        self.as_fd().try_clone_to_owned()
+    }
+
+    fn names(&self) -> rusty_alsa::Result<(String, String)> {
+        Ok((self.name()?, self.components()?))
     }
 }
 
@@ -223,16 +243,6 @@ impl Mixer<Controls> {
         let switches = switches.into_iter().map(|(_, control)| control.clone()).collect();
         Ok(Mixer { controls, volumes, switches, can_be_silent })
     }
-
-    fn info(&self) -> Result<Info> {
-        let (name, components) = (self.controls.name()?, self.controls.components()?);
-        Ok(Info { name, components, can_be_silent: self.can_be_silent })
-    }
-
-    /// What a poll tells changes by.
-    fn events(&self) -> io::Result<OwnedFd> {
-        self.controls.as_fd().try_clone_to_owned()
-    }
 }
 
 impl<C: Levels> Mixer<C> {
@@ -277,8 +287,10 @@ impl<C: Levels> Mixer<C> {
         result
     }
 
-    fn values(&self) -> Vec<i64> {
-        self.volumes.iter().map(|(.., value)| *value).collect()
+    /// Has the log say how loud it is, once it is as it was told.
+    fn says(&self, card: u32, now: u8) {
+        let values: Vec<_> = self.volumes.iter().map(|(.., value)| value).collect();
+        debug!("Sound card {card} is at {now} of 100: {values:?}");
     }
 
     /// How loud it is, if a volume has another value than we set. Of several it is the least: they are all set
@@ -327,7 +339,13 @@ fn may_be_input(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use std::{
+        cell::{Cell, RefCell},
+        io::{Read, Write},
+        mem,
+        os::unix::net::UnixStream,
+    };
+    use tokio::time::timeout;
 
     /// Controls by number. The first is `broken` for so many calls that set it.
     struct Card {
@@ -335,6 +353,8 @@ mod tests {
         broken: Cell<usize>,
         /// What the switch was set to.
         switched: RefCell<Vec<i64>>,
+        /// Each change, and its other end.
+        changes: [UnixStream; 2],
     }
 
     impl Levels for Card {
@@ -345,7 +365,9 @@ mod tests {
                 self.broken.update(|broken| broken - 1);
                 return Err(Error::InvalidParam);
             }
-            self.values.borrow_mut()[*control] = to;
+            if mem::replace(&mut self.values.borrow_mut()[*control], to) != to {
+                (&self.changes[0]).write_all(&[0]).unwrap();
+            }
             if *control == 2 {
                 self.switched.borrow_mut().push(to);
             }
@@ -355,11 +377,25 @@ mod tests {
         fn value(&self, control: &usize) -> rusty_alsa::Result<i64> {
             Ok(self.values.borrow()[*control])
         }
+
+        fn changed(&self) -> rusty_alsa::Result<bool> {
+            Ok((&self.changes[1]).read(&mut [0; 4096]).is_ok())
+        }
+
+        fn events(&self) -> io::Result<OwnedFd> {
+            self.changes[1].as_fd().try_clone_to_owned()
+        }
+
+        fn names(&self) -> rusty_alsa::Result<(String, String)> {
+            Ok(Default::default())
+        }
     }
 
     /// Of two volumes and a switch, at 50.
     fn mixer() -> Mixer<Card> {
-        let controls = Card { values: vec![0; 3].into(), broken: 0.into(), switched: vec![].into() };
+        let changes: [UnixStream; 2] = UnixStream::pair().unwrap().into();
+        changes[1].set_nonblocking(true).unwrap();
+        let controls = Card { values: vec![0; 3].into(), broken: 0.into(), switched: vec![].into(), changes };
         let volume = Volume { min: 0, max: 100, decibels: None };
         let volumes = vec![(0, volume, 0), (1, volume, 0)];
         let mut mixer = Mixer { controls, volumes, switches: vec![2], can_be_silent: true };
@@ -391,6 +427,32 @@ mod tests {
             mixer.silence().unwrap();
             assert_eq!(mixer.go(to, to), Ok(to));
             assert_eq!(*mixer.controls.values.borrow(), values);
+        }
+    }
+
+    /// It is told to be silent, and so many ms later, or before it looked, to be loud. Its own changes, which it
+    /// hears of, are nobody else's.
+    #[tokio::test(start_paused = true)]
+    async fn a_card_that_is_unmuted_as_it_comes_gets_loud() {
+        for gap in std::iter::once(None).chain((0..120).map(Some)) {
+            let mut mixer = mixer();
+            let (tell, mut target) = watch::channel(0);
+            let told = |told| {
+                assert!(matches!(told, Told::Silent(_)), "{told:?} after {gap:?} ms");
+                tell.send_replace(0);
+                if gap.is_none() {
+                    tell.send_replace(50);
+                }
+            };
+            let unmutes = async {
+                if let Some(gap) = gap {
+                    sleep(Duration::from_millis(gap)).await;
+                    tell.send_replace(50);
+                }
+            };
+            let goes_on = timeout(Duration::from_secs(1), set_again(0, &mut mixer, &mut target, &told));
+            assert!(tokio::join!(goes_on, unmutes).0.is_err(), "it ended");
+            assert_eq!(*mixer.controls.values.borrow(), [50, 50, 1], "after {gap:?} ms");
         }
     }
 
