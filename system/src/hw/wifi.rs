@@ -10,6 +10,7 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fs,
     future::pending,
     io::{self, ErrorKind},
     os::fd::{AsFd, AsRawFd},
@@ -207,6 +208,14 @@ fn joined_key(interface: &str) -> String {
     format!("wifi/{interface}/joined")
 }
 
+/// Has the kernel drop the radio `device` in a deep sleep, if it is on USB, and find it anew after that. It has lost its
+/// firmware by then, but the kernel would first try to bring it back as it was, while all else waits: 0.7 s on the A7Z.
+fn goes_in_a_sleep(device: &Path) -> io::Result<()> {
+    let device = fs::canonicalize(device)?;
+    let stays = device.ancestors().map(|of| of.join("power/persist")).find(|stays| stays.exists());
+    stays.map_or(Ok(()), |stays| fs::write(stays, "0"))
+}
+
 /// A network that the user chose.
 struct Choice {
     name: Name,
@@ -256,6 +265,10 @@ impl Attendant {
         let (mut backoff, mut told, mut listens_for) = (Backoff::default(), None, 0);
         let mut choice = None;
         let mut failed = Failed::new();
+        let interface = &self.info.name;
+        if let Err(e) = goes_in_a_sleep(&Path::new("/sys/class/net").join(interface).join("device")) {
+            warn!("{interface}: its radio may hold up the end of a sleep: {e}");
+        }
         loop {
             // Not in a sleep, and let go of at once, as another may begin meanwhile.
             drop(self.writing.read().await);
@@ -949,7 +962,7 @@ mod tests {
     use super::*;
     use qdos::network::{InterfaceKind, LinkState};
     use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType, socketpair};
-    use std::os::fd::OwnedFd;
+    use std::os::{fd::OwnedFd, unix::fs::symlink};
     use tokio::sync::oneshot::error::TryRecvError;
     use wifi::Entry;
 
@@ -1078,6 +1091,28 @@ mod tests {
         assert!(!next.is_some());
         assert!(matches!(forgotten.try_recv(), Ok(Reply::Ok)));
         assert!(matches!(joined.try_recv(), Err(TryRecvError::Closed)));
+    }
+
+    /// The setting belongs to the device on USB, and the interface to it or to a part of it. Another radio has none.
+    #[test]
+    fn a_radio_on_usb_goes_in_a_sleep() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-radio");
+        let _ = fs::remove_dir_all(&dir);
+        let (usb, part, other) = (dir.join("usb/1-1"), dir.join("usb/1-1/1-1:1.0"), dir.join("mmc/mmc1:0001"));
+        for made in [&usb.join("power"), &part.join("power"), &other.join("power")] {
+            fs::create_dir_all(made).unwrap();
+        }
+        let stays = usb.join("power/persist");
+        for radio in [&usb, &part] {
+            fs::write(&stays, "1").unwrap();
+            let device = dir.join("device");
+            symlink(radio, &device).unwrap();
+            goes_in_a_sleep(&device).unwrap();
+            assert_eq!(fs::read_to_string(&stays).unwrap(), "0");
+            fs::remove_file(device).unwrap();
+        }
+        goes_in_a_sleep(&other).unwrap();
+        assert!(!other.join("power/persist").exists());
     }
 
     /// Nor is what is asked answered, until the sleep is over. Then another may begin.

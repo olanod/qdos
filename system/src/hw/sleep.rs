@@ -35,7 +35,7 @@ const DARK: Duration = Duration::from_secs(3);
 const REST: Duration = Duration::from_secs(1);
 /// How long the port's chip gets to tell what is plugged in, once it is to notice that.
 const NOTICED: Duration = Duration::from_millis(300);
-/// How long the board stays awake at least between two sleeps: the Wi-Fi's driver takes 3 s to come back. And how
+/// How long the board stays awake at least between two sleeps: the Wi-Fi takes 3.5 s to come back. And how
 /// often the first sleep is tried if the kernel refuses, as it does while something wakes it.
 const SETTLED: Duration = Duration::from_secs(5);
 const TRIES: usize = 3;
