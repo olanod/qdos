@@ -3498,11 +3498,32 @@ fn only_a_press_of_its_own_clears_a_long_search() {
             steps.press_at(key, now);
         }
         assert_eq!(steps.written().text.len(), text.len() + 2, "{after}");
-        for (wait, types) in [(DEAF, true), (2 * DEAF, false)] {
+        for (wait, is_cleared) in [(DEAF, false), (2 * DEAF, true)] {
             steps.press_at(clears, now + wait);
-            assert_eq!(steps.viewer.typed_in().is_some(), types, "{after}");
+            assert_eq!(steps.written().text.is_empty(), is_cleared, "{after}");
         }
     }
+}
+
+/// A search that the user cleared as they typed there keeps its keys, and Undo is among them; and it is once they come
+/// to one that they cleared from outside.
+#[test]
+fn a_search_that_was_cleared_has_undo() {
+    let text = Arc::new(Mutex::new("Peas".into()));
+    let mut steps = Steps::new(Asked { text: text.clone(), field: Field::search });
+    let has = |steps: &Steps| pad::tests::shows(steps.viewer.pad.as_ref().unwrap(), "Undo");
+    steps.press(0);
+    assert!(!has(&steps));
+    steps.press(1);
+    assert!(steps.written().text.is_empty() && has(&steps));
+    steps.tap(&["Undo"]);
+    assert!(steps.written().text == "Peas" && !has(&steps));
+    steps.tap(&["Done"]);
+    steps.press(1);
+    steps.settle();
+    assert!(text.lock().unwrap().is_empty() && steps.viewer.pad.is_none());
+    steps.press(0);
+    assert!(has(&steps));
 }
 
 /// Each press past an edge of a long text has it go on, however soon it comes after the last, to its end, and none
@@ -5410,17 +5431,65 @@ fn a_press_beside_everything_waits_for_nothing() {
     assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Next { .. })));
 }
 
-/// Nor does one too many past the edge of a long search, which would be on its ×.
+/// Nor does one that clears the search that they speak in, which hears them on. What they had said goes too, though
+/// some of it, or all, is still to come. Undo brings back what showed.
 #[test]
-fn a_press_too_many_waits_for_nothing() {
-    let text = Arc::new(Mutex::new("Peas".into()));
-    let Spoken { steps, .. } = &mut Spoken::so_far(Asked { text, field: Field::search });
-    let (clears, last) = (gaze_at(steps.target(1).1), Instant::now());
-    steps.viewer.past = Some((clears.gaze, last));
-    for (after, waits) in [(DEAF / 2, false), (DEAF, true)] {
-        let press = Input::Select { aim: clears, keymap: None, at: last + after, holds: false };
-        assert_eq!(steps.viewer.is_to_wait(&press), waits);
+fn a_search_is_cleared_of_what_was_said() {
+    for (begins, showed) in [(Spoken::so_far as fn(Asked) -> Spoken, "Peas Water the"), (Spoken::silent, "Peas")] {
+        for (next, then) in [(false, showed), (true, "Beans")] {
+            let mut spoken = begins(Asked { text: Arc::new(Mutex::new("Peas".into())), field: Field::search });
+            let said = |text| Heard::Sentence(Some(Line::new(text).unwrap()));
+            spoken.steps.press(0);
+            spoken.steps.press(1);
+            assert!(spoken.steps.written().text.is_empty() && spoken.steps.viewer.kept.listens());
+            assert!(matches!(spoken.ear.asked(), Ok(ToVoice::Next { .. })));
+            spoken.hears(said("Water the peas."));
+            assert_eq!(spoken.steps.written().text, "");
+            if next {
+                // One that they pressed the field, and one that they cleared it.
+                spoken.hears(Heard::Next);
+                spoken.hears(Heard::Next);
+                spoken.hears(said("Beans"));
+            } else {
+                spoken.steps.tap(&["Undo"]);
+            }
+            assert_eq!(spoken.steps.written().text, then);
+        }
     }
+}
+
+/// So it is if they did something else before, and spoke on: each sentence up to the × goes.
+#[test]
+fn a_search_is_cleared_of_all_that_was_said() {
+    let said = |text| Heard::Sentence(Some(Line::new(text).unwrap()));
+    for clears in [1, 2] {
+        let mut spoken = Spoken::so_far(Asked { text: Arc::new(Mutex::new("Peas".into())), field: Field::search });
+        spoken.steps.press(0);
+        for _ in 0..clears {
+            spoken.hears(Heard::Words(Line::new("and dill").unwrap()));
+            spoken.steps.press(1);
+        }
+        spoken.hears(said("Water the peas."));
+        for _ in 0..clears {
+            spoken.hears(Heard::Next);
+            spoken.hears(said("and dill"));
+            assert_eq!(spoken.steps.written().text, "");
+        }
+        spoken.hears(Heard::Next);
+        spoken.hears(said("Beans"));
+        assert_eq!(spoken.steps.written().text, "Beans");
+    }
+}
+
+/// A search that hears the user is heard on once they cleared it, though they had said nothing there yet, and has Undo.
+#[test]
+fn a_search_that_listens_is_cleared_and_listens() {
+    let mut spoken = Spoken::silent(Asked { text: Arc::new(Mutex::new("Peas".into())), field: Field::search });
+    assert!(!spoken.steps.viewer.kept.typing());
+    spoken.steps.press(1);
+    assert!(spoken.steps.written().text.is_empty() && spoken.steps.viewer.speaks.is_some());
+    spoken.steps.tap(&["Undo"]);
+    assert!(spoken.steps.written().text == "Peas" && spoken.steps.viewer.kept.listens());
 }
 
 /// Only so many keys wait behind it: the others do nothing. Nor do those after them until Escape, unless
@@ -8048,6 +8117,63 @@ fn what_is_selected_has_clips() {
         let mut steps = Steps::new(Notes { bar: true });
         steps.hold(nth, beside);
         assert!(steps.offer(pastes) == all && steps.has_bar() == all.is_empty());
+    }
+}
+
+/// On a phone Undo is offered as a search is cleared, or as the user comes to one that they cleared, until they type or
+/// press anything else.
+#[test]
+fn a_search_that_was_cleared_has_a_clip() {
+    use Clip::{Paste, Undo};
+    let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new("Peas".into())), field: Field::search });
+    let touched = |steps: &Steps| steps.viewer.shared.touched.swap(false, Ordering::Relaxed);
+    let undo = |steps: &mut Steps| {
+        steps.press_clip(Undo);
+        assert!(steps.clips().is_empty());
+        assert_eq!(steps.viewer.shared.pressed().drain(..).collect::<Vec<_>>(), [Undo]);
+        steps.keys(&[Key::Undo]);
+    };
+    steps.press(0);
+    assert!(!touched(&steps));
+    for (pastes, all) in [(false, &[Undo][..]), (true, &[Undo, Paste])] {
+        steps.press(1);
+        assert!(touched(&steps) && steps.written().text.is_empty());
+        assert_eq!(steps.offer(pastes), all);
+        undo(&mut steps);
+        assert!(steps.written().text == "Peas" && !touched(&steps));
+    }
+    for types in [true, false] {
+        steps.press(1);
+        assert!(touched(&steps) && steps.offer(true) == [Undo, Paste]);
+        if types { steps.keys(&[Key::Char('b')]) } else { steps.press(0) }
+        assert!(steps.clips().is_empty() && !touched(&steps));
+        steps.press(1);
+        assert!(touched(&steps) && steps.offer(true) == [Undo, Paste]);
+        undo(&mut steps);
+    }
+    steps.keys(&[Key::Escape]);
+    steps.press(1);
+    assert!(!touched(&steps) && steps.viewer.field().is_none());
+    steps.press(0);
+    assert!(touched(&steps) && steps.offer(true) == [Undo, Paste]);
+}
+
+/// Nor is it for what the phone's keyboard made of a text, which the phone undoes itself; nor in a password, whatever
+/// went in there.
+#[test]
+fn what_the_phone_undoes_has_no_clip() {
+    // The password was another by then, as by its app.
+    for (field, was) in [(Field::search as fn(Field<_>) -> Field<_>, "Pe"), (Field::password, "P")] {
+        let mut steps = Steps::new(Asked { text: Arc::new(Mutex::new("Pe".into())), field });
+        let target = steps.target(0).0;
+        steps.press(0);
+        let written = Written { text: "Peas".into(), caret: 4, selected: 0 };
+        steps.viewer.shared.edits().push_back((target, Some((was.into(), written))));
+        steps.viewer.input(&mut steps.client, [Input::Edit], Instant::now()).unwrap();
+        assert_eq!(steps.viewer.undoes(), was == "P");
+        steps.press(0);
+        assert!(!steps.viewer.shared.touched.load(Ordering::Relaxed));
+        assert!(!steps.offer(true).contains(&Clip::Undo));
     }
 }
 

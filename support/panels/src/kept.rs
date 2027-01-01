@@ -33,7 +33,7 @@ use crate::{
     layout::{Field, GLIDES, GOES, Item, Layout, Version, What, first},
     over::{Over, Stand},
     press::{Does, Press},
-    typing::{Caret, TYPED, Typing},
+    typing::{AtOnce, Caret, TYPED, Typing},
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`]. It holds what the user
@@ -335,8 +335,10 @@ impl Kept {
     pub fn focus_on(&mut self, to: Option<Target>) {
         if self.focus != to {
             self.put_back();
+            let stays = self.focus.map(|from| from.node) == to.map(|to| to.node);
+            let at_once = self.typing.at_once.take().filter(|_| stays).map(AtOnce::left);
             (self.focus, self.moved, self.place) = (to, true, None);
-            self.typing = Typing { on: self.typing.on, ..Typing::default() };
+            self.typing = Typing { on: self.typing.on, at_once, ..Typing::default() };
             if !to.is_some_and(|to| self.holds(to)) {
                 self.shut();
             }

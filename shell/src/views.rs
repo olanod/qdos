@@ -238,13 +238,14 @@ impl Shared {
 }
 
 /// The field that the user types in, for a keyboard of the system's, which edits a text of its own: which it is, on
-/// which panel, what it holds, and what is in it, a password too.
+/// which panel, what it holds, and what is in it, a password too; and whether there is anything for `Key::Undo`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub panel: usize,
     pub target: Target,
     pub holds: Holds,
     pub written: Written,
+    pub undoes: bool,
 }
 
 /// The text that such a keyboard had for the field that this is, and what it made of that; or none if the user closed
@@ -1269,23 +1270,23 @@ impl Views {
         given
     }
 
-    /// Whether the user selected something in the field that they type in by pressing it, or held a finger in that, or
-    /// copied something, since this was last asked. Who has a clipboard then [`offers`](Views::offer) what can be done
-    /// with that.
+    /// Whether the user selected something in the field that they type in by pressing it, or held a finger in that,
+    /// cleared it or came to one that they cleared, or copied something, since this was last asked. Who has a clipboard
+    /// then [`offers`](Views::offer) what can be done with that.
     pub fn touched(&self) -> bool {
         self.last.as_ref().is_some_and(|last| last.touched.swap(false, Ordering::Relaxed))
     }
 
     /// Shows what the user can do by the field `target` on that `panel` in place of its app's bar, as long as anything
-    /// is selected there: cut and copy that, unless it is a password, and paste, if there is anything for that. If
-    /// nothing is, it goes with the next thing that they do. Nothing shows if they type elsewhere by then. False if
-    /// there is no room yet.
+    /// is selected there: cut and copy that, unless it is a password, and paste, if there is anything for that; and
+    /// undo, as once the field was cleared. If nothing is selected, it goes with the next thing that they do. Nothing
+    /// shows if they type elsewhere by then. False if there is no room yet.
     pub fn offer(&mut self, panel: usize, target: Target, pastes: bool) -> bool {
         let view = self.views.get(panel).and_then(Option::as_ref);
         view.is_none_or(|view| view.inputs.give(Input::Offer { target, pastes }))
     }
 
-    /// The next that they pressed of that, which is done by who offered it.
+    /// The next that they pressed of that, which is done by who offered it: undo by [`Key::Undo`].
     pub fn clip(&self) -> Option<Clip> {
         self.last.as_ref()?.pressed().pop_front()
     }
@@ -2180,9 +2181,9 @@ impl Viewer {
                 // One too many for a pill that is gone does nothing.
                 let was_last = self.ends.take().is_some() && !on.is_some_and(|on| matches!(on.part, Part::Scroll(_)));
                 // Nor do those right after the one that brought a text's end, however many.
-                let is_late = self.is_late(aim, at);
-                self.past = self.past.filter(|_| is_late).map(|(was, _)| (was, at));
-                let is_over = was_last || is_late;
+                let late = self.past.take().filter(|&(was, last)| at < last + DEAF && is_near(was, aim.gaze));
+                self.past = late.map(|(was, _)| (was, at));
+                let is_over = was_last || late.is_some();
                 let taken = on.filter(|&on| !is_over && self.takes(on, at));
                 let pill = taken.filter(|&on| !self.is_page(on)).and_then(|on| {
                     let mut targets = self.shown.as_ref()?.view.targets().iter();
@@ -2230,7 +2231,9 @@ impl Viewer {
                     if taken.is_some() && self.typed_in() == taken && !is_on_way && !holds {
                         self.put = Some(Put { gaze: aim.gaze, at, opened: is_at.filter(|_| typed_in != taken) });
                     }
-                    if holds || first.is_some() {
+                    // As they clear a field, or come to one that they cleared.
+                    let comes = taken.is_some_and(|on| on.part == Part::Clear) || self.typed_in() != typed_in;
+                    if holds || first.is_some() || comes && self.field().is_some_and(|field| field.undoes) {
                         self.shared.touched.store(true, Ordering::Relaxed);
                     }
                     self.shared.went_down.fetch_or(self.kept.pressed().is_some(), Ordering::Relaxed);
@@ -2371,7 +2374,7 @@ impl Viewer {
                     self.deaf = Some(at + DEAF);
                 }
                 match clip {
-                    Clip::Cut | Clip::Paste => {
+                    Clip::Undo | Clip::Cut | Clip::Paste => {
                         self.clips = None;
                         self.draw();
                         drawn = true;
@@ -2416,8 +2419,12 @@ impl Viewer {
                     Aimed::Pad(Some(Does::Types(Key::Escape))) => true,
                     Aimed::Pad(does) => matches!(does, Some(Does::Types(key)) if leaves(key)),
                     Aimed::View(on) => {
-                        let on = on.filter(|_| !self.is_late(aim, at));
-                        on.is_some_and(|on| Some(on) != self.kept.focus() && self.takes(on, at))
+                        // What they clear they stay in.
+                        let stays = |on: Target| {
+                            let focus = self.kept.focus();
+                            Some(on) == focus || on.part == Part::Clear && focus.is_some_and(|at| at.node == on.node)
+                        };
+                        on.is_some_and(|on| !stays(on) && self.takes(on, at))
                     }
                 },
                 Input::StopTyping => true,
@@ -2815,7 +2822,7 @@ impl Viewer {
     fn field(&self) -> Option<Field> {
         let target = self.typed_in().filter(|_| self.menu.is_none())?;
         let (holds, written) = self.kept.written(&self.shown.as_ref()?.layout)?;
-        Some(Field { panel: self.panel, target, holds, written })
+        Some(Field { panel: self.panel, target, holds, written, undoes: self.undoes() })
     }
 
     /// Where that shows, if it does: of one of many lines, around the line that the caret is on.
@@ -2824,6 +2831,11 @@ impl Viewer {
         let [[left, top], [right, bottom]] = self.stands(field)?;
         let [[_, from], [_, to]] = view.caret()?;
         Some([[left, top.max(from - FIELD)], [right, bottom.min(to + FIELD)]])
+    }
+
+    /// Whether Undo would take anything back.
+    fn undoes(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.layout.undoes(&shown.view, &self.kept))
     }
 
     /// Keeps the keys on the screen up with the view as last drawn, and with what is typed; or
@@ -2837,11 +2849,10 @@ impl Viewer {
             return false;
         }
         let line = self.typed_on();
-        let language = self.speaks_in();
+        let (language, undoes) = (self.speaks_in(), self.undoes());
         let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) else { return false };
         // The words that the keys complete are no names or passwords.
         let typed = self.kept.around_caret(&shown.layout).filter(|_| self.menu.is_none());
-        let undoes = shown.layout.undoes(&shown.view, &self.kept);
         pad.fits(self.size, line);
         pad.keep_up(&shown.view, line, typed, undoes, language, self.speaks.as_ref().map(Dictation::wave))
     }
@@ -3051,11 +3062,6 @@ impl Viewer {
             shown.view = shown.layout.draw(&mut self.kept);
             drawn = true;
         }
-    }
-
-    /// Whether a press there at that time is one too many past the edge of a text that has come to its end.
-    fn is_late(&self, aim: Aim, at: Instant) -> bool {
-        self.past.is_some_and(|(was, last)| at < last + DEAF && is_near(was, aim.gaze))
     }
 
     /// Whether anything else shows in the field that they type in, as a search's × does at the end of its text.

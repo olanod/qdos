@@ -1,5 +1,6 @@
-//! What the user can do with what they selected in a field: cut, copy and paste, and select all of it. It is for a
-//! finger, in a window whose system has a keyboard of its own (`Views::offer`).
+//! What the user can do with what they selected in a field: cut, copy and paste, and select all of it; and undo, as
+//! after the field was cleared. It is for a finger, in a window whose system has a keyboard of its own
+//! (`Views::offer`).
 //!
 //! It is in the place of the app's bar (`s4_conduit::panel::bar`), which is back once nothing is selected. The bar is
 //! the app's, and what stands in it then the shell's: the app is told nothing of it. Who offered it does what is
@@ -18,6 +19,7 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Clip {
+    Undo,
     Cut,
     Copy,
     Paste,
@@ -28,6 +30,7 @@ impl Clip {
     /// What it is called, and the name of its icon.
     const fn says(self) -> [&'static str; 2] {
         match self {
+            Clip::Undo => ["Undo", "undo"],
             Clip::Cut => ["Cut", "qdos.cut"],
             Clip::Copy => ["Copy", "copy"],
             Clip::Paste => ["Paste", "qdos.paste"],
@@ -41,7 +44,13 @@ impl Clip {
         let copies = is_open && written.selected > 0;
         // That stays once all is selected, for the others to stay where they are.
         let selects = is_open && !written.text.is_empty();
-        let all = [(Clip::Cut, copies), (Clip::Copy, copies), (Clip::Paste, pastes), (Clip::All, selects)];
+        let all = [
+            (Clip::Undo, is_open && field.undoes),
+            (Clip::Cut, copies),
+            (Clip::Copy, copies),
+            (Clip::Paste, pastes),
+            (Clip::All, selects),
+        ];
         all.into_iter().filter_map(|(clip, is_there)| is_there.then_some(clip)).collect()
     }
 }

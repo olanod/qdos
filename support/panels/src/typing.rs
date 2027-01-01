@@ -99,13 +99,20 @@ pub(crate) struct Begins {
 /// isn't known.
 type IsName = fn(&str) -> Option<bool>;
 
-/// The last text that went in at once, pasted or said, or that took the place of what was selected: the field's text
-/// and the caret before it, and the text it made.
+/// The last text that went in at once, pasted or said, or that took the place of what was selected, or none as the
+/// field was cleared: its text and the caret before that, and the text it made.
 pub(crate) struct AtOnce {
     was: String,
     caret: Caret,
     made: String,
     goes_on: Option<GoesOn>,
+}
+
+impl AtOnce {
+    /// The same once the user left the text of the field, for another part of that.
+    pub fn left(self) -> AtOnce {
+        AtOnce { goes_on: None, ..self }
+    }
 }
 
 /// What the user goes on with, for as long as the caret is there.
@@ -125,8 +132,11 @@ pub(crate) struct Late {
     /// What they took the place of, and whether it was taken out before that.
     replaced: String,
     is_out: bool,
-    /// Whether the caller has yet to be told that a sentence ends there.
+    /// Whether they cleared the field since, and that with it.
+    is_cleared: bool,
+    /// Whether the caller has yet to be told that a sentence ends there, and of how many such ends not all has come.
     parts: bool,
+    ends: usize,
 }
 
 /// What became of what the user said.
@@ -270,15 +280,19 @@ impl Kept {
         true
     }
 
-    /// Changes the text of `field`, the node `node`, as a press on this `part` of it does: the user
-    /// doesn't type there.
+    /// Changes the text of `field`, the node `node`, as a press on this `part` of it does: the user types there no
+    /// more than before. Undo brings back what was cleared.
     pub(crate) fn edit(&mut self, node: NodeId, field: &Field, typed_in: Version, part: Part) {
         let was = self.text(node, &field.value);
-        let text = match part {
-            Part::Clear => Some(String::new()),
-            _ => counted(was, part == Part::More),
-        };
-        if let Some(text) = text.filter(|text| text != was) {
+        if part == Part::Clear {
+            let on = self.typing.on || self.listens();
+            self.typed_at_once(node, field, typed_in, String::new(), Caret::default());
+            self.typing.on = on;
+            if let Some(late) = &mut self.typing.late {
+                // What they said since the last end goes too.
+                (late.is_cleared, late.parts) = (true, true);
+            }
+        } else if let Some(text) = counted(was, part == Part::More).filter(|text| text != was) {
             self.texts.insert(node, Given::new(text, typed_in));
             self.redraw = true;
         }
@@ -300,7 +314,14 @@ impl Kept {
     /// isn't what `was` when that was written, only what is new in that goes in.
     pub(crate) fn write(&mut self, node: NodeId, field: &Field, typed_in: Version, was: &str, written: &Written) {
         if self.text(node, &field.value) != was {
-            return self.paste(node, field, typed_in, new_in(was, &written.text));
+            let last = self.at_once(node, field).map(|last| (last.was.clone(), last.caret));
+            self.paste(node, field, typed_in, new_in(was, &written.text));
+            // After anything that went in at once, or the ×, a letter that was on its way is no reason to lose what was
+            // there before.
+            if let Some((last, now)) = last.zip(self.typing.at_once.as_mut()) {
+                (now.was, now.caret) = last;
+            }
+            return;
         }
         let Range { start, end } = marked_before(&written.text, written.caret, written.selected);
         let parts = [written.text.get(..start), written.text.get(start..end), written.text.get(end..)];
@@ -339,7 +360,10 @@ impl Kept {
     /// Whether a sentence is to end here, as the user did something else since it was last asked. What
     /// was said until then is all there once [`Kept::parted`] is called.
     pub fn parts(&mut self) -> bool {
-        self.typing.late.as_mut().is_some_and(|late| mem::take(&mut late.parts))
+        self.typing.late.as_mut().is_some_and(|late| {
+            late.ends += usize::from(late.parts);
+            mem::take(&mut late.parts)
+        })
     }
 
     /// Has nothing selected.
@@ -358,7 +382,10 @@ impl Kept {
     }
 
     pub fn parted(&mut self) {
-        self.typing.late = None;
+        if let Some(late) = &mut self.typing.late {
+            late.ends = late.ends.saturating_sub(1);
+        }
+        self.typing.late.take_if(|late| late.ends == 0);
     }
 
     /// Puts the words heard so far at the caret in `field`, for what follows to go after them.
@@ -380,7 +407,7 @@ impl Kept {
         let is_out = self.from(node, field).1 != self.typing.caret;
         let (before, rest) = if is_out { split((text, self.typing.caret)) } else { place };
         let put = text.get(before.len()..text.len().saturating_sub(rest)).unwrap_or_default().into();
-        self.typing.late = Some(Late { before, put, replaced, is_out, parts: true });
+        self.typing.late = Some(Late { before, put, replaced, is_out, is_cleared: false, parts: true, ends: 0 });
         said
     }
 
@@ -395,7 +422,7 @@ impl Kept {
         if let Some(late) = &mut self.typing.late {
             let (put, replaced) = (mem::take(&mut late.put), mem::take(&mut late.replaced));
             let rest = text.strip_prefix(&late.before).and_then(|text| text.strip_prefix(&put));
-            if said.is_empty() || rest.is_none() && !put.is_empty() {
+            if said.is_empty() || late.is_cleared || rest.is_none() && !put.is_empty() {
                 // What they saw stays.
                 late.before += &put;
                 return Said::Whole;

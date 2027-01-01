@@ -159,14 +159,15 @@ presses.
 - **The caret** goes to where the user presses in the field that they are typing in, between two dots of a
   password too, and a character on by the arrows. The press that opens a field puts it at the end. A text longer
   than its field stays where it is meanwhile. A tab on the field's border shows where it goes on, and a press anywhere
-  along that edge has it glide on to there. A search's × and a number's − and + are there at its end.
+  along that edge has it glide on to there. A search's × and a number's − and + are there at its end. Undo brings back
+  what the × cleared.
 - **A word** is marked by two quick presses on it, or by a finger held on it, and so is all of a password. What is
   typed or said next takes its place, and Delete takes it out. A press elsewhere only puts the caret there. What is
   said for it is written with a capital or a full stop only if it had one, but a name that the shell knows keeps its
   own. Undo brings the word back.
 - **On a phone** the app's bar gives way to Cut, Copy, Paste and Select all while a word is marked, and where a finger
-  was held beside a text until the next press. An app with no bar has them at its panel's edge. A password only takes
-  what is pasted. What was copied is read only once the user presses Paste.
+  was held beside a text until the next press. A search that was cleared has Undo there. An app with no bar has them
+  at its panel's edge. A password only takes what is pasted. What was copied is read only once the user presses Paste.
 - **Shift** is for the next character. Pressed twice, it is for all letters until it is pressed again.
 - **A long page** has a pill to press at the edge that has more.
 
