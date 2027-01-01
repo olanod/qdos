@@ -10,6 +10,7 @@
 //! It is an app of its own (`speaker/bin`), of which this crate is all but the start: the shell gives it
 //! texts, and its `process` plays them ([`run`]), while a thread, the `maker`, makes the sound. That of a text can be
 //! made ahead, and is `kept`; on a device only such a one is said. An image can bring some: `just renders` makes them.
+//! Without a model it plays the `signs` that the device begins or ends.
 //!
 //! `just says` fetches the files and says something, and tests this on them. `just test` has only the
 //! steps that need none.
@@ -25,6 +26,7 @@ mod maker;
 mod model;
 mod numbers;
 mod process;
+mod signs;
 mod speakers;
 mod text;
 
