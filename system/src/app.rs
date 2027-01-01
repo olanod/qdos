@@ -208,7 +208,7 @@ pub fn start(bus: Bus, requests: Requests, cgroup: Cgroup, writing: Writing) -> 
 pub type Cgroup = fn(&str, u32) -> io::Result<Option<OwnedFd>>;
 
 /// Held for reading by whoever does what a sleep must not cut short, as to write an update or start an app, and for
-/// writing in one.
+/// writing in one. Who only waits for its end lets go of it at once.
 pub type Writing = Arc<RwLock<()>>;
 
 /// What the tasks of the apps share.

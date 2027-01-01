@@ -151,7 +151,7 @@ pub async fn start(
         mcu,
         displays: display::Displays::new(bus.clone(), "/sys/class/drm", display::modesets),
         sound: sound::Sound::new(bus.clone()),
-        wifi: wifi::Wifi::new(bus.clone()),
+        wifi: wifi::Wifi::new(bus.clone(), writing.clone()),
         disks: HashSet::new(),
         root_uuid: args.root.map(str::to_owned),
         retries: Retries::default(),

@@ -48,7 +48,7 @@ use super::{
     secrets::{Secret, Secrets},
 };
 use crate::{
-    app::AboutWifi,
+    app::{AboutWifi, Writing},
     bus::Bus,
     child::{Backoff, Child, Exit, STABLE},
     network::link::set_link_up,
@@ -86,6 +86,8 @@ const LISTED: usize = 64;
 /// The wireless interfaces, each with the task that keeps it in a network we know.
 pub struct Wifi {
     bus: Bus,
+    /// Held for writing in a sleep, in which no network is looked for.
+    writing: Writing,
     /// Whether `/qdos` is there, with what we know.
     mounted: watch::Sender<bool>,
     attended: BTreeMap<String, Attended>,
@@ -98,8 +100,11 @@ struct Attended {
 
 impl Wifi {
     /// None if the image lacks the program that reads what is heard.
-    pub fn new(bus: Bus) -> Option<Self> {
-        Path::new(PROGRAM).exists().then(|| Self { bus, mounted: watch::Sender::default(), attended: BTreeMap::new() })
+    pub fn new(bus: Bus, writing: Writing) -> Option<Self> {
+        Path::new(PROGRAM).exists().then(|| {
+            let (mounted, attended) = (watch::Sender::default(), BTreeMap::new());
+            Self { bus, writing, mounted, attended }
+        })
     }
 
     /// Learns that `/qdos` is there.
@@ -109,9 +114,10 @@ impl Wifi {
 
     pub fn added(&mut self, info: &InterfaceInfo) {
         let (tell, asked) = mpsc::channel(4);
-        let (bus, info, mounted) = (self.bus.clone(), info.clone(), self.mounted.subscribe());
+        let (bus, writing) = (self.bus.clone(), self.writing.clone());
+        let (info, mounted) = (info.clone(), self.mounted.subscribe());
         let name = info.name.clone();
-        let attendant = Attendant { bus, info, mounted, asked, radio: Radio::default() };
+        let attendant = Attendant { bus, writing, info, mounted, asked, radio: Radio::default() };
         let task = tokio::spawn(attendant.attend()).abort_handle();
         self.attended.insert(name, Attended { task, asked: tell });
     }
@@ -165,6 +171,7 @@ struct Radio {
 /// Keeps an interface in a network that we know.
 struct Attendant {
     bus: Bus,
+    writing: Writing,
     info: InterfaceInfo,
     mounted: watch::Receiver<bool>,
     asked: mpsc::Receiver<AboutWifi>,
@@ -250,6 +257,8 @@ impl Attendant {
         let mut choice = None;
         let mut failed = Failed::new();
         loop {
+            // Not in a sleep, and let go of at once, as another may begin meanwhile.
+            drop(self.writing.read().await);
             let known = match known_or_refused(known().await, &mut choice) {
                 Ok(known) => known,
                 Err(why) => {
@@ -938,6 +947,7 @@ async fn read(socket: &AsyncFd<SystemEnd>, access_points: Vec<AccessPoint>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qdos::network::{InterfaceKind, LinkState};
     use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType, socketpair};
     use std::os::fd::OwnedFd;
     use tokio::sync::oneshot::error::TryRecvError;
@@ -1070,12 +1080,30 @@ mod tests {
         assert!(matches!(joined.try_recv(), Err(TryRecvError::Closed)));
     }
 
+    /// Nor is what is asked answered, until the sleep is over. Then another may begin.
+    #[tokio::test(start_paused = true)]
+    async fn no_network_is_looked_for_in_a_sleep() {
+        let writing = Writing::default();
+        let sleeps = writing.clone().write_owned().await;
+        let (mounted, attended) = (watch::Sender::default(), BTreeMap::new());
+        let mut wifi = Wifi { bus: Bus::new(1), writing: writing.clone(), mounted, attended };
+        let (name, mac, kind) = ("wlan0".into(), String::new(), InterfaceKind::Wifi);
+        wifi.added(&InterfaceInfo { name, mac, kind, link_state: LinkState::Down, index: 0, mtu: 1500 });
+        let (Choice { name, .. }, _) = choice("ours");
+        let (answer, mut answered) = oneshot::channel();
+        wifi.ask(AboutWifi { request: Request::Join { name, password: None, hidden: false }, answer });
+        assert!(timeout(Duration::from_secs(60), &mut answered).await.is_err());
+        drop(sleeps);
+        assert!(matches!(answered.await, Ok(Reply::Wifi(_))));
+        assert!(writing.try_write().is_ok());
+    }
+
     /// Each interface is asked to forget a network, and the answer is Ok only if each has. For the
     /// rest the first is asked.
     #[tokio::test]
     async fn every_interface_forgets_a_network() {
         let (mounted, attended) = (watch::Sender::default(), BTreeMap::new());
-        let (mut wifi, mut asked) = (Wifi { bus: Bus::new(1), mounted, attended }, vec![]);
+        let (mut wifi, mut asked) = (Wifi { bus: Bus::new(1), writing: Writing::default(), mounted, attended }, vec![]);
         for name in ["wlan0", "wlan1"] {
             let (tell, told) = mpsc::channel(1);
             let task = tokio::spawn(async {}).abort_handle();
