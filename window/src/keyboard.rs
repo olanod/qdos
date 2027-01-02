@@ -430,16 +430,17 @@ mod tests {
         phone.until(|_| true);
         touch(&mut phone.front, CLEARS, false);
         while phone.front.field().is_pending() {}
-        // A letter that the window knows nothing of as the user presses.
-        phone.makes("Beanss|");
-        phone.until(|phone| phone.has().as_deref() == Some("s|"));
+        // Words that the window knows nothing of as the user presses go too, and come back.
+        phone.makes("Beans and|");
+        phone.makes("Beans and moss|");
+        phone.until(|phone| phone.has().as_deref() == Some("|") && phone.keyboard.undoes());
         phone.key(Key::Undo);
-        phone.until(|phone| phone.has().as_deref() == Some("Beans|"));
+        phone.until(|phone| phone.has().as_deref() == Some("Beans and moss|"));
         touch(&mut phone.front, CLEARS, false);
         phone.until(|phone| clips(&phone.front).is_some());
         let [[left, top], [_, bottom]] = clips(&phone.front).unwrap();
         touch(&mut phone.front, [left + 10.0, (top + bottom) / 2.0], false);
-        phone.until(|phone| phone.has().as_deref() == Some("Beans|"));
+        phone.until(|phone| phone.has().as_deref() == Some("Beans and moss|"));
     }
 
     /// Each field has one of the phone's of its own: what is still told of the last goes in none.
