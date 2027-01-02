@@ -76,6 +76,9 @@ sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
 # a7z-dp-pixel-clock.patch, is packed in place of theirs until a release carries
 # their pull request for it, https://github.com/DockSeed/a7s-linux-mainline/pull/2.
 #
+# With a7z-dp-training.patch it waits less as the link is trained; that goes too once a
+# release does.
+#
 # It also has a7z-dp-glasses-settle.patch, which is ours alone: these glasses show every other
 # stream since their start broken. In 3840x1080 the driver then sees that by their checksum of
 # the picture, and starts the stream again. With a7z-dp-blank.patch, ours too, the screen is
@@ -86,7 +89,7 @@ sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
 # glasses don't need it; the module goes once no patch is needed.
 [module_file.sun60i_dp]
 file = "../target/a7z/sun60i_dp.ko"
-sha256 = "31a6deb1af95824d5df56cfe48001f18f6ff081e61db65c11a4db04e15ec3c36"
+sha256 = "1329ba64873cb9ef1c5d5503d56568d3613fae598e67ce14ec2e69ac68300f12"
 recipe = "a7z_kernel"
 
 # The A733's display engine can scale its first plane, and no other, by a scaler that the

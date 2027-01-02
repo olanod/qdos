@@ -39,13 +39,12 @@ const START_AGAIN: Duration = Duration::from_millis(100);
 /// The longest a command to the controller may take to go, while frames wait: on
 /// the board, one went and was answered within 3 ms.
 const COMMAND: Duration = Duration::from_millis(20);
-/// How long after the glasses are given their display's mode is asked, and so set, if they don't say before that
-/// their picture is on, and asked again until they answer.
-const READY: Duration = Duration::from_secs(1);
-/// How long after they are given it is asked at the soonest. On the board, a mode set 0.2 s after their USB device came
-/// was mostly ignored or taken late, though they said it was set; from 0.3 s after, it was always taken. That their
-/// picture is on they say after 0.6 s, if worn.
-const SOONEST: Duration = Duration::from_millis(300);
+/// How long after the glasses are given their display's mode is asked, and so set: not once they say that their
+/// picture is on, which takes 0.6 s and comes only if they are worn. On the board, a mode set 0.2 s after their USB device
+/// came was mostly ignored or taken late, though they said it was set; from 0.3 s after, it was always taken.
+const READY: Duration = Duration::from_millis(300);
+/// How long after that it is asked again, until they answer.
+const AGAIN: Duration = Duration::from_secs(1);
 /// How long after they said another mode than the one kept it is asked again, unless they say the one kept: they may
 /// have ignored that it was set. By then a display that went away for its new mode is mostly back, and `shows`
 /// asked sooner.
@@ -83,8 +82,6 @@ pub struct Device {
 struct Ask {
     /// None once they said the one kept, or it was set back as often as it may be.
     at: Option<Instant>,
-    /// When they were given, until they first said one.
-    given: Option<Instant>,
     /// Whether it was asked and they didn't say it since.
     asked: bool,
 }
@@ -92,10 +89,10 @@ struct Ask {
 impl Ask {
     /// Of glasses given `now`.
     fn new(now: Instant) -> Ask {
-        Ask { at: Some(now + READY), given: Some(now), asked: false }
+        Ask { at: Some(now + READY), asked: false }
     }
 
-    /// Whether to ask it `now`. If so, it is asked again `READY` after, unless they say it.
+    /// Whether to ask it `now`. If so, it is asked again `AGAIN` after, unless they say it.
     fn take_due(&mut self, now: Instant) -> bool {
         let due = self.at.is_some_and(|at| now >= at);
         if due {
@@ -105,23 +102,16 @@ impl Ask {
         due
     }
 
-    /// It is asked `READY` after `now`.
+    /// It is asked `AGAIN` after `now`.
     fn later(&mut self, now: Instant) {
-        self.at = Some(now + READY);
+        self.at = Some(now + AGAIN);
     }
 
-    /// The glasses, kept in the mode `kept`, tell `event` `now`: that their picture is on, with which their start ends
-    /// and they take a mode, or their mode. Returns whether that is what they were asked.
-    fn hears(&mut self, event: &Event, kept: Mode, now: Instant) -> bool {
-        match (event, self.given) {
-            (Event::Picture(true), Some(given)) => self.at = Some(now.max(given + SOONEST)),
-            (Event::Mode(said), _) => {
-                (self.at, self.given) = ((*said != kept).then(|| now + TAKEN), None);
-                return mem::take(&mut self.asked);
-            }
-            _ => {}
-        }
-        false
+    /// The glasses, kept in the mode `kept`, say `now` that they are in `said`. Returns whether that is what they were
+    /// asked.
+    fn hears(&mut self, said: Mode, kept: Mode, now: Instant) -> bool {
+        self.at = (said != kept).then(|| now + TAKEN);
+        mem::take(&mut self.asked)
     }
 }
 
@@ -183,8 +173,7 @@ fn start_sensor(mut send: impl FnMut() -> io::Result<()>) -> io::Result<()> {
 
 impl Device {
     /// Starts the motion sensor of the glasses `info`, of `model`, whose device's
-    /// file is `file`, and says so. Their display's mode is asked once they say that
-    /// their picture is on, or `READY` after.
+    /// file is `file`, and says so. Their display's mode is asked `READY` after.
     /// If they `were` read within `ANEW`, the head is where it was then. Whether their picture was off isn't kept: they
     /// may have been put on since, and say it only as it changes.
     /// Fails as [`read`](Device::read) does once the device is gone.
@@ -252,7 +241,6 @@ impl Device {
         }
         let (mut told, (kept, set)) = (Told::default(), kept(self.model));
         for event in events {
-            let asked = self.ask.hears(&event, kept, Instant::now());
             match event {
                 Event::Select => {
                     self.note(name, "a select");
@@ -266,6 +254,7 @@ impl Device {
                     None => eprintln!("Glasses {name}: not recentred: the head faces straight up or down"),
                 },
                 Event::Mode(said) => {
+                    let asked = self.ask.hears(said, kept, Instant::now());
                     self.note(name, &format!("the display is in {said}"));
                     let was = self.mode.replace(said);
                     match step(was, said, kept, asked) {
@@ -293,7 +282,7 @@ impl Device {
     }
 
     /// Told that their display is set up, afresh or for the first time: ahead is where the head faces then, and it may
-    /// be set back to the mode kept as often again. Its mode, if known, is asked again `READY` after, as they may have
+    /// be set back to the mode kept as often again. Its mode, if known, is asked again `AGAIN` after, as they may have
     /// come back in another without saying so.
     pub fn shows(&mut self) {
         self.fusion.recenter();
@@ -380,30 +369,24 @@ mod tests {
         assert_eq!(tries(&[Errno::PROTO, Errno::BUSY]), (2, false));
     }
 
-    /// The mode is asked once the picture is on, but not within 0.3 s; after 1 s if the glasses don't say so, and each
-    /// second until they say their mode. A picture that goes off, or on once the mode is known, asks nothing.
+    /// The mode is asked 0.3 s after the glasses are given, and each second after that until they say it.
     #[test]
-    fn the_mode_is_asked_as_the_picture_goes_on() {
+    fn the_mode_is_asked_soon() {
         let given = Instant::now();
         let after = |ms| given + Duration::from_millis(ms);
-        // The milliseconds at which it is asked, with what the glasses tell when.
-        let asked = |told: &[(u64, Event)]| {
+        // The milliseconds at which it is asked, if they say it at `said`.
+        let asked = |said: Option<u64>| {
             let mut ask = Ask::new(given);
             let due = |ms: &u64| {
-                for (_, event) in told.iter().filter(|(at, _)| at == ms) {
-                    ask.hears(event, Mode::Stereo, after(*ms));
+                if said == Some(*ms) {
+                    ask.hears(Mode::Stereo, Mode::Stereo, after(*ms));
                 }
                 ask.take_due(after(*ms))
             };
             (0..2_500).filter(due).collect::<Vec<_>>()
         };
-        let (on, off, stereo) = (Event::Picture(true), Event::Picture(false), Event::Mode(Mode::Stereo));
-        assert_eq!(asked(&[]), [1_000, 2_000]);
-        assert_eq!(asked(&[(0, off)]), [1_000, 2_000]);
-        assert_eq!(asked(&[(600, on.clone())]), [600, 1_600]);
-        assert_eq!(asked(&[(10, on.clone())]), [300, 1_300, 2_300]);
-        assert_eq!(asked(&[(1_200, on.clone())]), [1_000, 1_200, 2_200]);
-        assert_eq!(asked(&[(600, on.clone()), (610, stereo), (700, on)]), [600]);
+        assert_eq!(asked(None), [300, 1_300, 2_300]);
+        assert_eq!(asked(Some(310)), [300]);
     }
 
     /// Glasses that ignore that their mode is set are asked again after 3 s, and it is set again; not as they say it
@@ -415,7 +398,7 @@ mod tests {
         let (mono, stereo) = (Mode::Mono, Mode::Stereo);
         let mut ask = Ask::new(given);
         let says = |ask: &mut Ask, was, said, ms| {
-            let asked = ask.hears(&Event::Mode(said), stereo, after(ms));
+            let asked = ask.hears(said, stereo, after(ms));
             step(was, said, stereo, asked)
         };
         assert!(ask.take_due(after(1_000)));
