@@ -1000,16 +1000,24 @@ impl Layout {
     /// if the layout is a newer one, and scrolled to what is to show (`scroll`). Keeps how
     /// far each scroll is now.
     pub fn draw(&self, kept: &mut Kept) -> View {
-        self.searched(kept).drawn(kept)
+        self.searched(kept).drawn(kept, false)
     }
 
-    /// The same, of all that is in it.
-    fn drawn(&self, kept: &mut Kept) -> View {
+    /// The same of all that is in it, with each scroll where it goes.
+    pub(crate) fn drawn_there(&self, kept: &mut Kept) -> View {
+        let view = self.drawn(kept, true);
+        // Nobody has seen it.
+        kept.redraw = true;
+        view
+    }
+
+    /// The same of all that is in it, with each scroll on its way, or `there`.
+    fn drawn(&self, kept: &mut Kept, there: bool) -> View {
         kept.go_on(self);
         let area = area(self.panel);
         let around = inset(self.panel, -MARGIN);
         let focused = kept.focus().and_then(|focus| self.items.iter().position(|item| item.target() == Some(focus)));
-        let offsets = self.offsets(focused, kept);
+        let offsets = self.offsets(focused, kept, there);
         kept.drawn(self);
         // More than there is, if there are to be no shades.
         let shaded = if kept.unshaded { f32::INFINITY } else { MAX_PANELS_INKED - PANELS_SHADED };
