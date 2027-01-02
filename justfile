@@ -321,7 +321,7 @@ _a7z_make +args:
 # Build the kernel boards/a7z.toml takes in place of the release's, and the modules: target/a7z/Image, and beside it a `.ko` each.
 a7z_kernel: _a7z_source
     for patch in [ \
-        a7z-dp-pixel-clock a7z-dp-glasses-settle a7z-asu-scaler a7z-dp-blank a7z-usb-incr16 \
+        a7z-dp-pixel-clock a7z-dp-training a7z-dp-glasses-settle a7z-asu-scaler a7z-dp-blank a7z-usb-incr16 \
         a7z-sleep-wakeup a7z-sleep-watchdog a7z-sleep-clocks a7z-sleep-domains a7z-sleep-pins a7z-sleep-phys a7z-sleep-thermal \
     ] { \
         cp $"boards/($patch).patch" {{ a7z_checkout }}/work/; \

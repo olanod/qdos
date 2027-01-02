@@ -517,7 +517,7 @@ impl Kept {
             self.texts.insert(node, Given::new(text, typed_in));
             // What is left of the rows it searches shows from its first.
             if let Some(rows) = self.scrolls.get_mut(&node) {
-                (rows.item, rows.past) = (0, 0.0);
+                (rows.item, rows.past, rows.away) = (0, 0.0, 0.0);
             }
         }
         (self.typing.caret, self.typing.on, self.moved) = (caret, true, true);

@@ -158,6 +158,9 @@ impl Layout {
 
     /// The same, in the layout that `view` shows.
     fn does(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
+        // A key goes by what will show once the scrolls are where they go, and a press by what is seen.
+        let there = (key != Key::Select && kept.is_scrolling()).then(|| self.drawn_there(kept));
+        let view = there.as_ref().unwrap_or(view);
         if key.moves(kept.typing()) {
             kept.redraw |= mem::take(&mut kept.pointed);
         }
@@ -565,9 +568,7 @@ impl Layout {
     /// Scrolls `scroll` that `way`, as far as `by` says, if it has more there.
     fn scroll(&self, kept: &mut Kept, scroll: &Item, way: Way, by: By) {
         let Some(node) = scroll.node.filter(|&node| kept.more(node, way)) else { return };
-        if scroll.across {
-            kept.set_out(node, kept.scrolls.get(&node).map_or(0.0, |scroll| scroll.past));
-        }
+        kept.set_out(node);
         let page = self.to_page(kept, node, way);
         let by = page.unwrap_or_else(|| match by {
             By::Step | By::Aside => f64::from(STEP * self.line),

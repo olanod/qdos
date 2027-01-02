@@ -447,20 +447,148 @@ fn one_across_glides() {
 
     kept.glides(0.0);
     swipe(&mut kept, Way::Down);
-    assert!(kept.sets_out().is_some() && kept.sets_out().is_none() && kept.is_on_way() && near(seen(&mut kept), 0.0));
+    assert!(near(seen(&mut kept), 0.0) && kept.is_on_way());
+    assert!(kept.sets_out() == Some(GOES) && kept.sets_out().is_none());
     kept.glides(0.25);
     assert!(kept.changed() && near(seen(&mut kept), 0.75 * end));
     // Back, and on again at once, from where it is.
     swipe(&mut kept, Way::Up);
     layout.draw(&mut kept);
     swipe(&mut kept, Way::Down);
-    assert!(kept.sets_out().is_some() && near(seen(&mut kept), 0.75 * end));
+    assert!(near(seen(&mut kept), 0.75 * end) && kept.sets_out().is_some());
     kept.glides(0.5);
     assert!(near(seen(&mut kept), 0.875 * end));
     kept.glides(0.0);
     assert!(near(seen(&mut kept), end) && !kept.is_on_way());
     kept.glides(0.0);
     assert!(!kept.changed());
+}
+
+/// How far a list that fills the panel is seen to be scrolled, in rows: by the one in its middle.
+fn seen(view: &View) -> f32 {
+    let at = view.target([WIDTH / 3.0, HEIGHT / 2.0]).unwrap();
+    let bottom = targets(view).into_iter().find(|(target, _)| *target == at).unwrap().1[1][1];
+    row_of(at) + 1.0 - bottom / ROW
+}
+
+fn row_of(target: Target) -> f32 {
+    let Part::Item(row) = target.part else { panic!("{target:?}") };
+    row as f32
+}
+
+/// A list, its node, and what is kept of it as it has shown and is to glide.
+fn glides(document: &Document) -> (Layout, NodeId, Kept) {
+    let (layout, mut kept) = (laid_out(document), Kept::default());
+    layout.draw(&mut kept);
+    kept.glides(0.0);
+    let list = list_of(&layout);
+    (layout, list, kept)
+}
+
+/// A page is drawn on its way down, and the next goes on from where that goes, but is seen to from where it is; what is
+/// pressed meanwhile is what is seen there.
+#[test]
+fn one_down_glides() {
+    let (layout, list, mut kept) = glides(&listed(0..60, 60, None));
+    let down = Target { node: list, part: Part::Scroll(Way::Down) };
+    let page = |kept: &mut Kept| {
+        layout.select(&layout.draw(kept), kept, Some(down));
+        let (view, scroll) = (layout.draw(kept), &kept.scrolls[&list]);
+        let to = scroll.item as f32 + scroll.past as f32 / ROW;
+        assert_eq!(kept.sets_out(), Some(GLIDES));
+        (seen(&view), to)
+    };
+    let (at, first) = page(&mut kept);
+    assert!(near(at, 0.0) && first >= 3.0, "{at} {first}");
+    kept.glides(0.5);
+    let view = layout.draw(&mut kept);
+    assert!(kept.is_on_way() && near(seen(&view), first / 2.0), "{}", seen(&view));
+    let (at, second) = page(&mut kept);
+    assert!(near(at, first / 2.0) && second >= first + 3.0, "{at} {second}");
+    kept.glides(0.5);
+    let view = layout.draw(&mut kept);
+    assert!(near(seen(&view), (at + second) / 2.0) && kept.sets_out().is_none(), "{}", seen(&view));
+    kept.glides(0.0);
+    assert!(near(seen(&layout.draw(&mut kept)), second) && !kept.is_on_way());
+    kept.glides(0.0);
+    assert!(!kept.changed());
+    // What is pressed on the way back is what is seen there.
+    layout.select(&layout.draw(&mut kept), &mut kept, Some(Target { part: Part::Scroll(Way::Up), ..down }));
+    layout.draw(&mut kept);
+    kept.glides(0.9);
+    let view = layout.draw(&mut kept);
+    let on = view.target([WIDTH / 3.0, HEIGHT - 1.5 * ROW]).unwrap();
+    assert!(near(row_of(on), (seen(&view) + HEIGHT / ROW - 1.5).floor()), "{on:?}");
+    layout.select(&view, &mut kept, Some(on));
+    assert_eq!(kept.focus(), Some(on));
+}
+
+/// One with room for all that is in it stays, though another beside it glides, and is not on its way.
+#[test]
+fn one_that_shows_all_stays() {
+    let [few, many] = ["few", "many"].map(|name| more_lines(view::scroll(), 3).text(name));
+    let across = view::scroll().axis(ScrollAxis::Horizontal).text("across");
+    let (few, many) = (few.height_units(8.0), more_lines(many, 30).height_units(6.0));
+    let (layout, mut kept, _) = shown(view::column().child(few).child(across).child(many));
+    let scrolls: Vec<_> = layout.items.iter().filter(|item| item.what == What::Scroll).collect();
+    let [_, _, many] = scrolls[..] else { panic!("{scrolls:?}") };
+    kept.glides(0.0);
+    layout.draw(&mut kept);
+    assert!(!kept.is_on_way() && !kept.changed());
+    let down = Target { node: many.node.unwrap(), part: Part::Scroll(Way::Down) };
+    layout.select(&layout.draw(&mut kept), &mut kept, Some(down));
+    layout.draw(&mut kept);
+    assert!(kept.is_on_way());
+    let away = |scroll: &&Item| kept.scrolls[&scroll.node.unwrap()].away != 0.0;
+    assert_eq!(scrolls.iter().map(away).collect::<Vec<_>>(), [false, false, true]);
+}
+
+/// The focus is in sight while an arrow is held, half of it at least, and each goes on from the last. What the first
+/// goes on to comes into sight with the steps of that, as does what one pressed at rest does.
+#[test]
+fn a_held_arrow_keeps_the_focus_in_sight() {
+    let (layout, list, mut kept) = glides(&listed(0..60, 60, None));
+    kept.focus_on(Some(row(list, 0)));
+    for (key, rows) in [(Key::Down, (1..60).collect::<Vec<_>>()), (Key::Up, (0..59).rev().collect())] {
+        for at in rows {
+            let view = layout.draw(&mut kept);
+            layout.key(&view, &mut kept, key);
+            assert_eq!(kept.focus(), Some(row(list, at)));
+            let was_on_way = kept.is_on_way();
+            for left in [1.0, 0.6, 0.3] {
+                if left < 1.0 && kept.is_on_way() {
+                    kept.glides(left);
+                }
+                let view = layout.draw(&mut kept);
+                let shows = targets(&view).into_iter().find(|(target, _)| *target == row(list, at));
+                let high = shows.map_or(0.0, |(_, [[_, top], [_, bottom]])| bottom - top);
+                assert!(!was_on_way || high >= 0.49 * ROW, "{key:?} {at} {left}: {high}");
+            }
+        }
+        kept.glides(0.0);
+        layout.draw(&mut kept);
+    }
+}
+
+/// One that goes far is at once a page from there; the wheel's goes at once, and so does what comes to where the
+/// user is.
+#[test]
+fn no_more_than_a_page_glides() {
+    let (layout, list, mut kept) = glides(&listed(0..60, 60, None));
+    kept.focus_on(Some(row(list, 0)));
+    let view = typed(&layout, &mut kept, &[Key::End]);
+    let page = HEIGHT / ROW;
+    assert!(near(seen(&view), 60.0 - 2.0 * page) && kept.sets_out() == Some(GLIDES), "{}", seen(&view));
+    kept.glides(0.5);
+    // More came before it: what is seen stays so, and goes on.
+    let layout = laid_out(&listed(10..70, 70, None));
+    let view = layout.draw(&mut kept);
+    assert!(near(seen(&view), 60.0 - 1.5 * page), "{}", seen(&view));
+    kept.glides(0.0);
+    let view = layout.draw(&mut kept);
+    view.scroll(&mut kept, [WIDTH / 2.0, HEIGHT / 2.0], f64::from(-2.0 * ROW));
+    let view = layout.draw(&mut kept);
+    assert!(near(seen(&view), 58.0 - page) && !kept.is_on_way(), "{}", seen(&view));
 }
 
 /// One in a scroll down goes to its sides wherever that is, and what opens in it is at what opened it,

@@ -32,9 +32,6 @@
 //! target that the pill there is, and nothing in it can be pressed. What moves the focus into one shows all of
 //! that one. The app gives each less room than the scroll has, for the next to show, and a pill to be on that.
 //!
-//! One across glides to where it goes, if who draws the view has it do so ([`Kept::glides`]): the shell
-//! draws the view again and again meanwhile.
-//!
 //! # What else moves a scroll
 //!
 //! - **A mouse's wheel** scrolls what is under the pointer, by as much as it turns ([`View::scroll`]).
@@ -47,6 +44,19 @@
 //!   or a log. It does until the user, or what moves to show the focus or a row, scrolls away from there, and
 //!   again once it is back.
 //! - **What is above** the item that any scroll is at may change: the scroll stays at that item.
+//!
+//! # On its way
+//!
+//! A scroll glides to where it goes, if who draws the view has it do so ([`Kept::glides`]): the shell draws the view
+//! again and again meanwhile. So the eye can follow what it read. But one goes at once as it opens, as more comes, and
+//! by a wheel or a finger, which is on its way itself: if it glides then, that goes on.
+//!
+//! - **One that goes on** while it is on its way does so from where it goes to, and is seen to from where it is.
+//! - **A press** is on what is seen there, and a key goes by what will show.
+//! - **What the user types in** shows at once.
+//! - **What a held arrow goes on to** shows by half at least, once it is in sight.
+//! - **How long** it takes goes by how far it is: [`GLIDES`] for a page down, and [`GOES`] for less than a
+//!   third of one, or across. One down that goes far is at once a page from there.
 //!
 //! # Collections
 //!
@@ -68,9 +78,9 @@ use s4_protocol::NodeId;
 use super::{Before, Inside, Pen, Pill, ROUNDING, View, contains, inset, intersect, raised, shifted, visible};
 use crate::{
     Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, SOLID, Target, Way,
-    kept::{Scrolled, Seen},
+    kept::{Scrolled, Seen, Was},
     kinds::CONTROL_LINES,
-    layout::{Item, Layout, Slice, Stands, Surface, What},
+    layout::{GLIDES, GOES, Item, Layout, Slice, Stands, Surface, What},
     over::Over,
 };
 
@@ -177,11 +187,12 @@ impl Layout {
     /// How far each item's scroll is scrolled, by item, from where `kept` says; moved to
     /// show the item `focused` in it, if the focus moved there, or else the row that a list
     /// in it has newly selected. Inner scrolls move first, so that an outer one shows the
-    /// item as it shows in them. Keeps in `kept` where they are now.
-    pub(super) fn offsets(&self, focused: Option<usize>, kept: &mut Kept) -> Vec<f64> {
+    /// item as it shows in them. Keeps in `kept` where they are now. Each is on its way there, or already `there`.
+    pub(super) fn offsets(&self, focused: Option<usize>, kept: &mut Kept, there: bool) -> Vec<f64> {
         let (mut offsets, mut new) = (vec![0.0; self.items.len()], Vec::new());
         let (mut moved, focus, mut were) =
             (focused.filter(|_| kept.reveals()), kept.focus(), mem::take(&mut kept.scrolls));
+        let mut takes = None;
         for (scroll, item) in self.items.iter().enumerate().rev() {
             // What the focus is beside is to show, for what is beside it to.
             if matches!(item.over, Some(Over::Beside(_))) && moved.is_some_and(|at| (scroll..item.end).contains(&at)) {
@@ -207,17 +218,35 @@ impl Layout {
             let chosen = chosen.filter(|&index| focus != Some(row(index)));
             new.extend(chosen.and_then(|index| self.place(row(index))));
             let first = || Scrolled { item: item.slice.map_or(0, |all| all.start), ..Scrolled::default() };
-            let was = Scrolled { selected, ..was.unwrap_or_else(first) };
-            let past = was.past;
+            let leaves = |mut was: Scrolled| {
+                if !item.across && shown.is_some() && kept.typing() {
+                    (was.away, was.from) = (0.0, None);
+                } else if let Some(left) = kept.way_left().filter(|_| shown.is_some() || chosen.is_some()) {
+                    was.sets_out(left);
+                }
+                was
+            };
+            let was = Scrolled { selected, ..was.map_or_else(first, leaves) };
             let (offset, scrolled) = self.scrolled(scroll, item, was, shown, chosen);
-            // All of one across is one item, so that is how far it is.
-            if item.across && shown.is_some() && (offset - past).abs() > LEAST {
-                kept.set_out(node, past);
+            if scrolled.from.is_some() {
+                let [[_, top], [_, bottom]] = item.along(item.rect);
+                let is_far = !item.across && scrolled.away.abs() > f64::from(bottom - top) / 3.0;
+                takes = takes.max(Some(if is_far { GLIDES } else { GOES }));
             }
             if let Some(at) = offsets.get_mut(scroll) {
-                *at = if item.across { kept.on_way(node, offset) } else { offset };
+                *at = offset;
             }
             kept.scrolls.insert(node, scrolled);
+        }
+        if let Some(takes) = takes {
+            kept.goes(takes);
+        }
+        let left = kept.way_left().filter(|_| !there).unwrap_or_default();
+        for (offset, item) in offsets.iter_mut().zip(&self.items).filter(|(_, item)| item.what == What::Scroll) {
+            if let Some(scroll) = item.node.and_then(|node| kept.scrolls.get_mut(&node)) {
+                scroll.from = None;
+                *offset += f64::from(left) * scroll.away;
+            }
         }
         offsets
     }
@@ -249,7 +278,8 @@ impl Layout {
 
     /// How far the scroll `item`, `items[scroll]`, is scrolled, and what is kept of it,
     /// which `was` kept: moved as little as shows each of `shown`, the last above all, or
-    /// else its row newly `chosen`, or as much of it as fits; and within what is in it.
+    /// else its row newly `chosen`, or as much of it as fits; and within what is in it. It has
+    /// where it is `from` only if it goes elsewhere from there.
     fn scrolled(
         &self,
         scroll: usize,
@@ -274,14 +304,29 @@ impl Layout {
             Some(Way::Down) => most,
             None => rows.top_of(was.item) - rows.top() + was.past,
         };
-        for [from, to] in shown.or(row.map(|row| [row; 2])).into_iter().flatten() {
+        let shown = shown.or(row.map(|row| [row; 2]));
+        for [from, to] in shown.into_iter().flatten() {
             let [bottom_shows, top_shows] = [to + pill - bottom, from - pill - top];
             offset = offset.max(bottom_shows.min(top_shows)).min(bottom_shows.max(top_shows));
         }
         offset = offset.min(most).max(-before);
         let (first, last) = (rows.at(top + offset + LEAST), rows.at(bottom + offset - LEAST));
         let past = offset - (rows.top_of(first) - rows.top());
-        let is = Scrolled { item: first, past, more: [offset + before > LEAST, shows - offset > LEAST], ..was };
+        let far = |from: &Was| rows.top_of(from.item) - rows.top() + from.past - offset;
+        let from = was.from.filter(|from| far(from).abs() > LEAST);
+        // No further than what is in it, and one down no more than a page.
+        let page = if item.across { f64::INFINITY } else { height };
+        let mut sight = [-page.min(before + offset), page.min((most - offset).max(0.0))];
+        // Where it was still on its way, half of what it is to show is in sight.
+        if let (Some(was), Some([_, [from, to]])) = (from, shown)
+            && was.away != 0.0
+        {
+            let (half, [least, most]) = ((from + to) / 2.0 - offset, sight);
+            sight = [least.max((half + pill - bottom).min(0.0)), most.min((half - pill - top).max(0.0))];
+        }
+        let away = from.map_or(was.away, |from| far(&from) + from.away).max(sight[0]).min(sight[1]);
+        let more = [offset + before > LEAST, shows - offset > LEAST];
+        let is = Scrolled { item: first, past, from, away, more, ..was };
         let follow = item.follows.is_some_and(|edge| !is.goes(edge));
         // Until it is told, the app takes it that a scroll follows as it says.
         let known = is.told.as_ref().map_or(item.follows.is_some(), |(told, _)| told.follow);

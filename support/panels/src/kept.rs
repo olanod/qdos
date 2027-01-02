@@ -30,7 +30,7 @@ use crate::{
     Part, Rect, Target, Way,
     hand::Held,
     kinds::{RATIO, System},
-    layout::{Field, GLIDES, GOES, Item, Layout, Version, What, first},
+    layout::{Field, GLIDES, Item, Layout, Version, What, first},
     over::{Over, Stand},
     press::{Does, Press},
     typing::{AtOnce, Caret, TYPED, Typing},
@@ -64,9 +64,9 @@ pub struct Kept {
     says: [Option<u64>; 2],
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
-    /// The scroll across that is on its way, if any, or the field whose text is, and from where; how much of the way is
-    /// left, if they are to glide; and how long it takes one that set out, until that was asked for.
-    way: Option<(NodeId, f64)>,
+    /// The field whose text is on its way, if any, and from where; how much is left of its way, or of those of the
+    /// scrolls that are on theirs, if they are to glide; and how long it takes what set out, until that was asked for.
+    way: Option<(NodeId, f32)>,
     left: Option<f32>,
     sets_out: Option<Duration>,
     /// The scroll a key last scrolled, until it was asked for.
@@ -190,6 +190,14 @@ fn waits(sequence: u64, documents: &DocumentStore) -> bool {
     sequence > documents.document().map_or(0, |document| document.input_ack)
 }
 
+/// Where a scroll was, as [`Scrolled`] has it, and how much further on it was seen.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Was {
+    pub item: u64,
+    pub past: f64,
+    pub away: f64,
+}
+
 /// Where a scroll is, and what shows in it, as last drawn.
 #[derive(Debug, Default)]
 pub(crate) struct Scrolled {
@@ -197,6 +205,10 @@ pub(crate) struct Scrolled {
     /// of that are past.
     pub item: u64,
     pub past: f64,
+    /// How much further on than where it is now it was seen as it set out, if it is on its way.
+    pub away: f64,
+    /// Where it was as it was last told to go elsewhere, until it is drawn.
+    pub from: Option<Was>,
     /// The row it has selected, which it showed once it was.
     pub selected: Option<u64>,
     /// Whether there is more above, and below: once it moves, there is where it came from.
@@ -234,6 +246,12 @@ impl Scrolled {
         let seen = self.seen.filter(|seen| !self.told.as_ref().is_some_and(|(told, _)| told.is(seen)))?;
         let Seen { node, epoch, first, last, offset, follow } = seen;
         Some(UiEvent::Scrolled { node, item: first, offset, follow, first, last, epoch })
+    }
+
+    /// Takes it that it goes elsewhere, with this part of the way `left` to those on theirs.
+    pub fn sets_out(&mut self, left: f32) {
+        let &mut Scrolled { item, past, away, .. } = self;
+        self.from.get_or_insert(Was { item, past, away: away * f64::from(left) });
     }
 
     /// Whether there is more that `way`.
@@ -510,18 +528,26 @@ impl Kept {
         }
     }
 
-    /// Has a scroll across, or the text of a field, glide to where it goes, not jump, with this part of the way `left`.
+    /// Has the scrolls, and the text of a field, glide to where they go, not jump, with this part of the way `left`.
     /// To be called before the view is drawn: once with 0, and once one [`sets out`](Self::sets_out) with ever less,
     /// down to 0.
     pub fn glides(&mut self, left: f32) {
         self.left = Some(left);
-        self.redraw |= self.way.is_some();
-        self.way.take_if(|_| left <= 0.0);
+        self.redraw |= self.is_on_way();
+        if left <= 0.0 {
+            self.way = None;
+            self.scrolls.values_mut().for_each(|scroll| (scroll.from, scroll.away) = (None, 0.0));
+        }
     }
 
     /// Whether one is on its way.
     pub fn is_on_way(&self) -> bool {
-        self.way.is_some()
+        self.way.is_some() || self.is_scrolling()
+    }
+
+    /// Whether a scroll is.
+    pub(crate) fn is_scrolling(&self) -> bool {
+        self.scrolls.values().any(|scroll| scroll.from.is_some() || scroll.away != 0.0)
     }
 
     /// How long the way takes one that set out since this was last asked, with all of that left.
@@ -529,21 +555,36 @@ impl Kept {
         self.sets_out.take()
     }
 
-    /// Takes it that the scroll across `node`, which was `at` so far, goes elsewhere.
-    pub(crate) fn set_out(&mut self, node: NodeId, at: f64) {
-        self.goes_from(node, self.on_way(node, at), GOES);
+    /// Takes it that the scroll `node` goes elsewhere.
+    pub(crate) fn set_out(&mut self, node: NodeId) {
+        if let (Some(left), Some(scroll)) = (self.left, self.scrolls.get_mut(&node)) {
+            scroll.sets_out(left);
+        }
+    }
+
+    /// How much of the way is left to the scrolls on theirs, if they are to glide.
+    pub(crate) fn way_left(&self) -> Option<f32> {
+        self.left
     }
 
     /// Takes it that the text of the `field` at `node`, which is seen to be `at` so far, goes elsewhere.
     pub(crate) fn text_sets_out(&mut self, node: NodeId, field: &Field, at: f32) {
         let (text, caret, _) = self.shown(node, field);
         self.typing.glides_as = Some((text.len(), caret));
-        self.goes_from(node, at.into(), GLIDES);
+        if self.left.is_some() {
+            self.goes(GLIDES);
+            self.way = Some((node, at));
+        }
     }
 
-    fn goes_from(&mut self, node: NodeId, at: f64, takes: Duration) {
-        if self.left.is_some() {
-            (self.way, self.left, self.sets_out) = (Some((node, at)), Some(1.0), Some(takes));
+    /// Takes it that something sets out, for this long: a scroll that is on its way goes the rest of that as long, and
+    /// a text is there.
+    pub(crate) fn goes(&mut self, takes: Duration) {
+        let left = self.left.replace(1.0).unwrap_or_default();
+        self.sets_out = Some(takes);
+        self.way.take_if(|_| left < 1.0);
+        for scroll in self.scrolls.values_mut().filter(|scroll| scroll.from.is_none()) {
+            scroll.away *= f64::from(left);
         }
     }
 
@@ -552,7 +593,7 @@ impl Kept {
     pub(crate) fn text_glides(&self, node: NodeId, text: &str, caret: Option<Caret>) -> [f32; 2] {
         let glides = caret.is_some() && self.typing.glides_as == Some((text.len(), caret));
         let way = self.way.filter(|&(on_way, _)| glides && on_way == node);
-        way.map_or([0.0; 2], |(_, from)| [from as f32, self.left.unwrap_or_default()])
+        way.map_or([0.0; 2], |(_, from)| [from, self.left.unwrap_or_default()])
     }
 
     /// Takes it that the text that the user types in glides no more, whatever it is from now on.
@@ -561,12 +602,6 @@ impl Kept {
             let field = self.focus().map(|focus| focus.node);
             self.way.take_if(|&mut (node, _)| Some(node) == field);
         }
-    }
-
-    /// How far the scroll across `node` is seen to be, which goes to `to`.
-    pub(crate) fn on_way(&self, node: NodeId, to: f64) -> f64 {
-        let from = self.way.filter(|&(on_way, _)| on_way == node).map_or(to, |(_, from)| from);
-        to + f64::from(self.left.unwrap_or_default()) * (from - to)
     }
 
     /// Takes it that the app's newest document is `documents`'. One that has the node of a
