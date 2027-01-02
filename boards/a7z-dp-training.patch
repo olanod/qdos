@@ -1,0 +1,16 @@
+Has sun60i_dp wait 20 ms, not 100, at each step of the link's training: XREAL's glasses show
+their picture about 0.2 s sooner. Found on one A7Z and one pair of the Air 2 Pro, with 20
+starts of the 3D picture: each time the link was trained at 2.7 Gbit/s on 4 lanes, with no
+symbol error. The waits that the DisplayPort specification asks for are others, and stay.
+
+--- a/drivers/gpu/drm/sun4i/sun60i_dp.c
++++ b/drivers/gpu/drm/sun4i/sun60i_dp.c
+@@ -179,7 +179,7 @@
+  * transmitter trained and ran with on our boards; the round limits follow
+  * the DisplayPort specification's training loop.
+  */
+-#define SUN60I_DP_TRAIN_SETTLE_MS		100
++#define SUN60I_DP_TRAIN_SETTLE_MS		20
+ #define SUN60I_DP_CR_MAX_ROUNDS			10
+ #define SUN60I_DP_CR_MAX_SAME_LEVEL		5
+ #define SUN60I_DP_EQ_MAX_ROUNDS			5

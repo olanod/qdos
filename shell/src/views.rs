@@ -3012,15 +3012,20 @@ impl Viewer {
         }
     }
 
-    /// Draws what goes across, or a text, where it is by now, if it is on its way, at most once in `REDRAW`.
+    /// Draws what scrolls, or a text, where it is by now, if it is on its way, at most once in `REDRAW`.
     fn slide(&mut self) {
         if self.kept.is_on_way() && Instant::now() >= self.next_draw {
             let [since, takes] = self.slides;
             let gone = clock(ClockId::Monotonic).saturating_sub(since).div_duration_f32(takes).min(1.0);
             // It slows down towards the end.
             self.kept.glides((1.0 - gone).powi(3));
+            let gazed = self.gazed();
             if self.draw() {
                 self.hand_over(false);
+            }
+            // What only comes by under the gaze is not dwelt on.
+            if self.gazed() != gazed {
+                self.dwell = None;
             }
         }
     }
